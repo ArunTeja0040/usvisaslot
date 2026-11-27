@@ -853,6 +853,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return true;
   }
+
+  // #88 Open a small separate window for the operator to clear a Cloudflare
+  // challenge in. Solving it there clears it for the whole browser profile,
+  // because the cookie jar is shared — so the scanning tab never has to be
+  // navigated away and can resume exactly where it stopped.
+  //
+  // We do not touch the challenge itself. This only decides WHERE the person
+  // clicks it and how little we lose while they do.
+  if (msg.action === "cfOpenRecovery") {
+    (async () => {
+      const openerTabId = sender.tab && sender.tab.id;
+      try {
+        // The marker is how the content script in that window knows it is the
+        // recovery window rather than an ordinary portal tab.
+        const win = await chrome.windows.create({
+          url: "https://www.usvisascheduling.com/en-US/?abrecovery=1",
+          type: "popup", width: 520, height: 680, focused: true,
+        });
+        const tab = win && win.tabs && win.tabs[0];
+        await chrome.storage.local.set({
+          __abCfRecovery: { windowId: win.id, tabId: tab ? tab.id : null, openerTabId, at: Date.now() },
+        });
+        sendResponse({ ok: true, windowId: win.id });
+      } catch (e) {
+        // Caller falls back to the proven reload path.
+        console.log("[cf] recovery window failed:", e && e.message);
+        sendResponse({ ok: false, why: String((e && e.message) || e) });
+      }
+    })();
+    return true;
+  }
+
+  // The recovery window reached a clean portal page — close it and let the
+  // scanning tab carry on.
+  if (msg.action === "cfRecoveryCleared") {
+    (async () => {
+      try {
+        const d = await chrome.storage.local.get(["__abCfRecovery"]);
+        const rec = d.__abCfRecovery;
+        await chrome.storage.local.remove(["__abCfRecovery"]);
+        if (rec && rec.openerTabId) {
+          try { await chrome.tabs.sendMessage(rec.openerTabId, { action: "cfResume" }); } catch (e) {}
+        }
+        // Close the window last: closing it first can kill this very message.
+        if (rec && rec.windowId != null) {
+          try { await chrome.windows.remove(rec.windowId); } catch (e) {}
+        }
+      } catch (e) {}
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
