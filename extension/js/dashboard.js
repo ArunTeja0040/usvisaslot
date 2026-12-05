@@ -539,25 +539,25 @@
             <div class="bk-who">${esc(p.name || deriveProfileName(p.username))}</div>
             <div class="bk-sub">${safeUser}</div>
           </td>
-          <td class="bk-mono">${at ? formatDateY(String(at).substring(0, 10), true) : "—"}</td>
-          <td class="bk-mono">${appt
+          <td class="bk-mono" data-label="Booked">${at ? formatDateY(String(at).substring(0, 10), true) : "—"}</td>
+          <td class="bk-mono" data-label="Appointment">${appt
             ? `${esc(appt.date)}<div class="bk-sub">${esc(appt.location)}</div>`
             : "—"}</td>
-          <td class="bk-halves">${(() => {
+          <td class="bk-halves" data-label="Booked what">${(() => {
             const h = bookingHalves(p.username, statuses, cloudMap, slotHistory);
             if (h.source === "legacy") {
               return `<span class="half legacy" title="Confirmed before the halves were tracked separately, and slot history no longer carries the detail">pre-existing</span>`;
             }
             return `<span class="half${h.ofc ? " on" : ""}">OFC</span><span class="half${h.interview ? " on" : ""}">Consular</span>`;
           })()}</td>
-          <td class="r bk-mono">${p.applicantCount || 1}</td>
+          <td class="r bk-mono" data-label="Applicants">${p.applicantCount || 1}</td>
           ${staffMode ? "" : `
-          <td class="r bk-mono">${agreed ? rupees(agreed) : "—"}</td>
-          <td class="r"><input class="bk-paid" type="number" min="0" inputmode="numeric"
+          <td class="r bk-mono" data-label="Agreed">${agreed ? rupees(agreed) : "—"}</td>
+          <td class="r" data-label="Paid"><input class="bk-paid" type="number" min="0" inputmode="numeric"
                  value="${paid || ""}" placeholder="0" data-user="${safeUser}"
                  aria-label="Amount received from ${esc(p.name || p.username)}"></td>
-          <td class="r bk-mono ${bal > 0 ? "bk-due" : "bk-zero"}">${bal > 0 ? rupees(bal) : "—"}</td>`}
-          <td class="r">${staffMode ? "" : `<span class="pay-pill ${state[0]}">${state[1]}</span>`}</td>
+          <td class="r bk-mono ${bal > 0 ? "bk-due" : "bk-zero"}" data-label="Balance">${bal > 0 ? rupees(bal) : "—"}</td>`}
+          <td class="r bk-status">${staffMode ? "" : `<span class="pay-pill ${state[0]}">${state[1]}</span>`}</td>
         </tr>`;
     }).join("");
 
@@ -957,28 +957,6 @@
                   mode is set once and never looked at again; what is owed gets
                   looked at constantly, so it earns the space. Owner only, same
                   rule as PRICE above. */ ""}
-            ${/* #98 What the client already holds, read from the portal during a
-                  login check. Shown with WHEN it was read: a date from three
-                  weeks ago looks exactly as authoritative as one from this
-                  morning unless the card says so, and a stale one silently
-                  refuses slots that are in fact improvements. */ ""}
-            ${(() => {
-              const ofc = profile.portalOfcDate || "";
-              const con = profile.portalConsularDate || "";
-              const typed = profile.currentAppointmentDate || "";
-              if (staffMode || (!ofc && !con && !typed)) return "";
-              const when = profile.portalAppointmentsReadAt;
-              const parts = [];
-              if (ofc) parts.push("OFC " + fmtEchoDate(ofc));
-              if (con) parts.push("consular " + fmtEchoDate(con));
-              const body = parts.length
-                ? esc(parts.join(" \u00b7 ")) + (when ? ` <span class="note-when">read ${timeAgo(when)}</span>` : "")
-                : esc(fmtEchoDate(typed)) + ` <span class="note-when">set by you</span>`;
-              return `<div class="card-detail">
-                <span class="detail-label">HOLDS</span>
-                <span class="detail-value">${body}</span>
-              </div>`;
-            })()}
             ${staffMode ? "" : `<div class="card-detail">
               <span class="detail-label">ADVANCE</span>
               <span class="detail-value">${
@@ -992,6 +970,35 @@
                     : "—"
               }</span>
             </div>`}
+            ${/* #98 What the client already holds, read from the portal during a
+                  login check. Shown with WHEN it was read: a date from three
+                  weeks ago looks exactly as authoritative as one from this
+                  morning unless the card says so, and a stale one silently
+                  refuses slots that are in fact improvements.
+
+                  #99 Last, and on a row of its own. Two dates plus their age is
+                  the longest value on the card by a wide margin — ~305px against
+                  the ~112px a half-column gives on a laptop — so in the pair
+                  flow it was chopped to "OFC 16 Nov 2…" at every screen size.
+                  Moving it below ADVANCE also puts PRICE and ADVANCE back
+                  side by side instead of stacked. */ ""}
+            ${(() => {
+              const ofc = profile.portalOfcDate || "";
+              const con = profile.portalConsularDate || "";
+              const typed = profile.currentAppointmentDate || "";
+              if (staffMode || (!ofc && !con && !typed)) return "";
+              const when = profile.portalAppointmentsReadAt;
+              const parts = [];
+              if (ofc) parts.push("OFC " + fmtEchoDate(ofc));
+              if (con) parts.push("consular " + fmtEchoDate(con));
+              const body = parts.length
+                ? esc(parts.join(" · ")) + (when ? ` <span class="note-when">read ${timeAgo(when)}</span>` : "")
+                : esc(fmtEchoDate(typed)) + ` <span class="note-when">set by you</span>`;
+              return `<div class="card-detail detail-wide">
+                <span class="detail-label">HOLDS</span>
+                <span class="detail-value">${body}</span>
+              </div>`;
+            })()}
           </div>
 
           ${(() => {

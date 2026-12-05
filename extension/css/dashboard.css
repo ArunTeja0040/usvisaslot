@@ -1048,6 +1048,83 @@ select:focus, input:focus, textarea:focus { border-color: var(--line); }
 .pay-part { background: rgba(229, 169, 78, .14); color: var(--accent); }
 .pay-none { background: rgba(241, 111, 111, .13); color: var(--danger); }
 
+/* #99 The booked table on a narrow screen.
+   Nine columns need 761px. In a 347px phone window `.booked-scroll` let it
+   swipe sideways, but nothing said so, and the columns parked off-screen were
+   AGREED / PAID / BALANCE — the money, which is the only reason this table
+   exists. Below 860px each row becomes a block with the label beside the
+   value, the same shape as a client card: no swiping, nothing off-screen.
+
+   860px, not 720px: the table's own columns need 761px, so an iPad in
+   portrait (768, ~730px of content once the scrollbar is taken) still hid the
+   balance column. The same threshold the money strip already uses.
+
+   The header row is dropped rather than visually hidden. Each cell names
+   itself through data-label, so the headings are redundant here, and a
+   visually-hidden thead still generated a ~527px-wide box that pushed the
+   geometry around for nothing. */
+@media (max-width: 860px) {
+  .booked-scroll { overflow: visible; border: none; }
+
+  .booked-table, .booked-table tbody, .booked-table tr, .booked-table td { display: block; }
+
+  .booked-table thead { display: none; }
+
+  .booked-table tr {
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface-1);
+    padding: 11px 13px;
+    margin-bottom: 8px;
+  }
+  .booked-table tr:last-child { margin-bottom: 0; }
+
+  /* The label is positioned, not laid out as a grid or flex item. Cells here
+     hold different shapes — a bare date, a date plus a city on its own line,
+     two inline pills — and making the cell a grid turns every one of those
+     children into a separate grid item: the two OFC/Consular pills each took
+     a full-width row of their own. Indenting the cell and painting the label
+     into the gutter leaves the cell's own contents flowing exactly as they do
+     in the table. */
+  .booked-table td {
+    position: relative;
+    padding: 4px 0 4px 104px;
+    min-height: 18px;
+    border-bottom: none;
+  }
+  /* Beats `.booked-table td.r { text-align: right }` above on specificity
+     alone — a right-aligned value beside a left-hand label reads as detached. */
+  .booked-table td.r { text-align: left; }
+
+  .booked-table td[data-label]::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    top: 5px;
+    width: 94px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  /* The client is the heading of the block, not one of its fields. */
+  .booked-table td:first-child {
+    padding: 0 0 7px;
+    margin-bottom: 5px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  /* Status pill and the staff-mode empty cells carry no label to indent past. */
+  .booked-table td:not([data-label]) { padding-left: 0; }
+  .booked-table td.bk-status { padding-top: 7px; }
+  .booked-table td.bk-status:empty { display: none; }
+
+  .booked-table .bk-paid { width: 120px; }
+  /* Long dates and city names may wrap here; there is no column to protect. */
+  .booked-table td.bk-mono { white-space: normal; }
+}
+
 /* #91 Inline on the client card, so no pill background — beside the amount
    already paid, the colour alone carries whether anything is still due. */
 .pay-due { color: var(--accent); }
@@ -1246,7 +1323,9 @@ select:focus, input:focus, textarea:focus { border-color: var(--line); }
 /* #76 Credential check — running, and its result */
 .note-checking { background: rgba(79, 209, 197, .08); border-color: rgba(79, 209, 197, .24); color: var(--live); }
 .note-checking span b { font-weight: 600; }
-.note-when { color: var(--text-3); font-size: 10px; }
+/* #99 nowrap: the age of a reading is one token. Split across lines as
+   "read 2h" / "ago" it reads as two separate facts. */
+.note-when { color: var(--text-3); font-size: 10px; white-space: nowrap; }
 .login-ok { color: var(--ok); }
 
 .status-badge {
@@ -1304,13 +1383,21 @@ select:focus, input:focus, textarea:focus { border-color: var(--line); }
   white-space: nowrap;
 }
 
+/* #99 Wraps rather than truncates. A card is ~330-380px wide at EVERY screen
+   size (the grid is auto-fill minmax(300px, 1fr)), which leaves ~112px per
+   value on a laptop — narrower than on a phone, where the 420px rule below
+   drops the pairs to a single column. `nowrap` + ellipsis therefore hid the
+   end of every money figure at the sizes most used: "₹40,000 (200…" and
+   "— · ₹18,000 …" both read as if that were the whole amount.
+
+   A second line costs a few pixels of card height only when a value is
+   actually long; a hidden figure costs the operator the number. */
 .detail-value {
   font-family: var(--mono);
   font-size: 11px;
   color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .card-locations { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 4px; }
@@ -1322,7 +1409,13 @@ select:focus, input:focus, textarea:focus { border-color: var(--line); }
    The span goes on the VALUE, not on .card-detail. That wrapper is
    `display: contents`, so it generates no box and grid-column on it does
    nothing at all — which is why the date stayed in one narrow column and
-   truncated to "15 Jun 26 — …" instead of showing the full range. */
+   truncated to "15 Jun 26 — …" instead of showing the full range.
+
+   #99 The LABEL is pinned to column 1 as well. DATES is the first item in the
+   grid, so auto-placement happened to put its label there; HOLDS comes after
+   PRICE and ADVANCE, so without this its label would land in column 3 and the
+   explicitly placed value would be pushed to the row below it. */
+.card-detail.detail-wide .detail-label { grid-column: 1; }
 .card-detail.detail-wide .detail-value { grid-column: 2 / -1; }
 .card-locations.in-details { grid-column: 1 / -1; margin: 4px 0 5px; }
 

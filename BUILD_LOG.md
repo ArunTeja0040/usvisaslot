@@ -12,6 +12,46 @@ Format:
 
 ---
 
+## 2026-12-06 — Nothing on the dashboard is hidden any more (Issue #99)
+
+**What you saw:** `HOLDS OFC 16 Nov 2…`, `PRICE ₹40,000 (200…`, `ADVANCE — · ₹18,000 …`. Three values cut off mid-figure.
+
+**What I found when I measured the whole dashboard** at phone, tablet and laptop — every section, not just the cards:
+
+Most of it already adapts, and adapts well. Header, stat tiles, consulates rail, the needs-attention lane, search and filters, the tabs, the login-sweep bar, the money strip, the activity log, and all four popups are clean at every size. The page never scrolls sideways. The popups already shrink to fit and scroll inside themselves, so even a phone held sideways reaches the Save button.
+
+Two things did not.
+
+**1. Card values were chopped.** The cause is counter-intuitive: a client card is roughly the same width — about 330 to 380 pixels — *whatever screen you are on*. Cards sit in a grid that fits as many 300px columns as it can, so a big screen gets more cards, not bigger ones. That leaves about 112px per value on a laptop. A phone is actually **wider** per value, because below 420px the card drops to a single column.
+
+So the laptop and the tablet were the bad cases, and the phone the good one. Opposite of what you would expect.
+
+| | phone | tablet | laptop |
+|---|---|---|---|
+| PRICE | ok | was cut | was cut |
+| ADVANCE | ok | was cut | was cut |
+| HOLDS | was cut | was cut | was cut |
+
+PRICE and ADVANCE were already being cut before the HOLDS line existed. HOLDS is simply the longest value yet, so it made the problem obvious.
+
+**Fixed by letting a long value wrap to a second line** instead of hiding the end behind `…`. A hidden figure is worse than a slightly taller card — `₹40,000 (200…` reads as if that is the whole price. HOLDS now gets its own full-width row at the bottom, under ADVANCE, since two dates plus their age is far too long for a half-column. That also puts PRICE and ADVANCE back side by side instead of stacked.
+
+**2. The Booked table ran off the screen.** Nine columns, 761 pixels wide, in a 347-pixel phone window. It did slide sideways if you swiped, but nothing told you so — and the columns parked off-screen were AGREED, PAID and BALANCE. The money. On a phone, the one thing that table exists to show was the one thing you could not see.
+
+**Fixed by stacking each row into a block** below 860px wide, with the label beside the value — the same shape as a client card. No swiping, nothing off-screen. Above 860px it stays a normal table, unchanged.
+
+860 rather than 720, because the table's own columns need 761px: an iPad in portrait is 768 wide, which leaves about 730 once the scrollbar is taken, and the balance column was still hiding.
+
+**Checked, not assumed.** I served the real dashboard with about 20 clients shaped like real ones and measured every element at 360, 375, 768, 1024, 1440 and 1920 pixels, on both the Active and Booked tabs. Result: nothing cut, nothing running off its card, no sideways scrolling, balance column on screen — at all six widths.
+
+The first attempt at the stacked rows was wrong, and measuring caught it: making each row-cell a grid turned every piece inside it into a separate grid cell, so the OFC and Consular pills each took a full-width line of their own. Changed to indent the cell and paint the label into the gutter, which leaves each cell's contents laid out exactly as they are in the table.
+
+The harness is now checked in at `tests/layout/` so this can be re-run after any future layout change, instead of being rebuilt from scratch.
+
+**Nothing for you to run** — no database change this time. Reload and look.
+
+---
+
 ## 2026-12-05 — The bot now reads the client's existing appointment itself (Issue #98)
 
 **What it does:** You no longer type in a client's current appointment. The bot reads it off the portal whenever it signs in as them, and keeps it up to date by itself.
