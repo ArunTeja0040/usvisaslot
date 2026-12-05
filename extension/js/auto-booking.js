@@ -2580,10 +2580,20 @@
     const caEcho = document.getElementById("ab-current-appt-echo");
     if (ca && caEcho) {
       const v = String(ca.value || "").trim();
-      if (!v) { caEcho.textContent = ""; caEcho.style.color = "#777"; }
-      else {
+      if (v) {
         caEcho.style.color = "#1e8449";
         caEcho.textContent = "Only dates before " + abFmtDate(v);
+      } else if (__dateRules.currentAppt) {
+        // #98 An empty box does NOT mean no rule. The appointment is normally
+        // read off the portal, so leaving this blank is the usual case — and a
+        // blank echo beside an armed rule reads as "nothing is set", which is
+        // the opposite of the truth. Name the rule and where it came from.
+        caEcho.style.color = "#1e8449";
+        caEcho.textContent = "Only dates before " + abFmtDate(__dateRules.currentAppt) +
+          (__dateRules.currentApptSource === "portal" ? " — read from the portal" : "");
+      } else {
+        caEcho.textContent = "";
+        caEcho.style.color = "#777";
       }
     }
     const sum = document.getElementById("ab-rules-summary");
@@ -2598,13 +2608,27 @@
     const notice = Math.max(0, Math.floor(Number(document.getElementById("ab-min-notice")?.value) || 0));
     const currentAppt = String(document.getElementById("ab-current-appt")?.value || "").trim();
 
-    loadDateRules({ excludedDates: parsed.dates, minimumNoticeDays: notice, currentAppointmentDate: currentAppt });
-    abUpdateRuleEchoes();
-
     const d = await new Promise((r) => chrome.storage.local.get(["loginDetails", "userProfilesList"], r));
     const username = d.loginDetails?.username;
     const profiles = d.userProfilesList || [];
     const prof = username ? profiles.find((x) => x.username === username) : null;
+
+    // #98 The portal-read appointments have to travel with the typed fields.
+    // This used to pass a bare object of the three panel values, so
+    // loadDateRules saw no portal date and fell back to the typed box — which
+    // is normally empty, because #98 exists precisely so nobody has to type it.
+    // Touching ANY rule here therefore dropped the strongest guard we have,
+    // silently, and the next slot on or after the client's existing
+    // appointment would have been taken as though it were an improvement.
+    loadDateRules({
+      excludedDates: parsed.dates,
+      minimumNoticeDays: notice,
+      currentAppointmentDate: currentAppt,
+      portalOfcDate: prof ? prof.portalOfcDate : "",
+      portalConsularDate: prof ? prof.portalConsularDate : "",
+    });
+    abUpdateRuleEchoes();
+
     if (!prof) return;
     prof.excludedDates = parsed.dates;
     prof.minimumNoticeDays = notice;

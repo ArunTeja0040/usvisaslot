@@ -12,6 +12,28 @@ Format:
 
 ---
 
+## 2026-12-06 — Fixed: editing a rule wiped the appointment the bot had read (Issue #98 follow-up)
+
+Found this while working out how you would test #96 and #97. It is a bug in what I shipped as #98, not a new feature.
+
+**What went wrong.** The booking panel has three rule boxes: excluded dates, current appointment, minimum notice. Change any one of them and the bot re-reads all three and applies them.
+
+The problem: it only re-read what was *typed in the boxes*. The appointment read off the portal was not among them. And since #98 exists precisely so nobody types that date, the box is normally empty.
+
+So: the bot reads "16 Nov 2027" off the portal and refuses anything on or after it. You then add one excluded date. The bot re-reads the boxes, finds the appointment box empty, and concludes the client holds no appointment. The guard is gone — silently — and the next slot on or after 16 Nov 2027 gets taken as though it were an improvement.
+
+**Fixed:** the portal dates now travel with the typed values, so changing a rule leaves the appointment where it was.
+
+**Also fixed, same cause:** an empty appointment box showed nothing underneath it, which reads as "no rule set". But empty is the *normal* state — the date comes from the portal. The box now says what is actually in force:
+
+```
+Only dates before 16 Nov 2027 — read from the portal
+```
+
+**Tested:** 12 new checks. Both pages (OFC and consular), an empty box with a portal date, a typed date with no portal date, portal beating typed, a client holding only one of the two, a client holding neither, and no profile at all. One of them pins the old broken behaviour, so it cannot come back quietly. All 60 checks across five suites passing.
+
+---
+
 ## 2026-12-06 — Nothing on the dashboard is hidden any more (Issue #99)
 
 **What you saw:** `HOLDS OFC 16 Nov 2…`, `PRICE ₹40,000 (200…`, `ADVANCE — · ₹18,000 …`. Three values cut off mid-figure.
