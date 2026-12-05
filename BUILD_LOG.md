@@ -12,6 +12,127 @@ Format:
 
 ---
 
+## 2026-12-06 — Fixed: editing a rule wiped the appointment the bot had read (Issue #98 follow-up)
+
+Found this while working out how you would test #96 and #97. It is a bug in what I shipped as #98, not a new feature.
+
+**What went wrong.** The booking panel has three rule boxes: excluded dates, current appointment, minimum notice. Change any one of them and the bot re-reads all three and applies them.
+
+The problem: it only re-read what was *typed in the boxes*. The appointment read off the portal was not among them. And since #98 exists precisely so nobody types that date, the box is normally empty.
+
+So: the bot reads "16 Nov 2027" off the portal and refuses anything on or after it. You then add one excluded date. The bot re-reads the boxes, finds the appointment box empty, and concludes the client holds no appointment. The guard is gone — silently — and the next slot on or after 16 Nov 2027 gets taken as though it were an improvement.
+
+**Fixed:** the portal dates now travel with the typed values, so changing a rule leaves the appointment where it was.
+
+**Also fixed, same cause:** an empty appointment box showed nothing underneath it, which reads as "no rule set". But empty is the *normal* state — the date comes from the portal. The box now says what is actually in force:
+
+```
+Only dates before 16 Nov 2027 — read from the portal
+```
+
+**Tested:** 12 new checks. Both pages (OFC and consular), an empty box with a portal date, a typed date with no portal date, portal beating typed, a client holding only one of the two, a client holding neither, and no profile at all. One of them pins the old broken behaviour, so it cannot come back quietly. All 60 checks across five suites passing.
+
+---
+
+## 2026-12-06 — Nothing on the dashboard is hidden any more (Issue #99)
+
+**What you saw:** `HOLDS OFC 16 Nov 2…`, `PRICE ₹40,000 (200…`, `ADVANCE — · ₹18,000 …`. Three values cut off mid-figure.
+
+**What I found when I measured the whole dashboard** at phone, tablet and laptop — every section, not just the cards:
+
+Most of it already adapts, and adapts well. Header, stat tiles, consulates rail, the needs-attention lane, search and filters, the tabs, the login-sweep bar, the money strip, the activity log, and all four popups are clean at every size. The page never scrolls sideways. The popups already shrink to fit and scroll inside themselves, so even a phone held sideways reaches the Save button.
+
+Two things did not.
+
+**1. Card values were chopped.** The cause is counter-intuitive: a client card is roughly the same width — about 330 to 380 pixels — *whatever screen you are on*. Cards sit in a grid that fits as many 300px columns as it can, so a big screen gets more cards, not bigger ones. That leaves about 112px per value on a laptop. A phone is actually **wider** per value, because below 420px the card drops to a single column.
+
+So the laptop and the tablet were the bad cases, and the phone the good one. Opposite of what you would expect.
+
+| | phone | tablet | laptop |
+|---|---|---|---|
+| PRICE | ok | was cut | was cut |
+| ADVANCE | ok | was cut | was cut |
+| HOLDS | was cut | was cut | was cut |
+
+PRICE and ADVANCE were already being cut before the HOLDS line existed. HOLDS is simply the longest value yet, so it made the problem obvious.
+
+**Fixed by letting a long value wrap to a second line** instead of hiding the end behind `…`. A hidden figure is worse than a slightly taller card — `₹40,000 (200…` reads as if that is the whole price. HOLDS now gets its own full-width row at the bottom, under ADVANCE, since two dates plus their age is far too long for a half-column. That also puts PRICE and ADVANCE back side by side instead of stacked.
+
+**2. The Booked table ran off the screen.** Nine columns, 761 pixels wide, in a 347-pixel phone window. It did slide sideways if you swiped, but nothing told you so — and the columns parked off-screen were AGREED, PAID and BALANCE. The money. On a phone, the one thing that table exists to show was the one thing you could not see.
+
+**Fixed by stacking each row into a block** below 860px wide, with the label beside the value — the same shape as a client card. No swiping, nothing off-screen. Above 860px it stays a normal table, unchanged.
+
+860 rather than 720, because the table's own columns need 761px: an iPad in portrait is 768 wide, which leaves about 730 once the scrollbar is taken, and the balance column was still hiding.
+
+**Checked, not assumed.** I served the real dashboard with about 20 clients shaped like real ones and measured every element at 360, 375, 768, 1024, 1440 and 1920 pixels, on both the Active and Booked tabs. Result: nothing cut, nothing running off its card, no sideways scrolling, balance column on screen — at all six widths.
+
+The first attempt at the stacked rows was wrong, and measuring caught it: making each row-cell a grid turned every piece inside it into a separate grid cell, so the OFC and Consular pills each took a full-width line of their own. Changed to indent the cell and paint the label into the gutter, which leaves each cell's contents laid out exactly as they are in the table.
+
+The harness is now checked in at `tests/layout/` so this can be re-run after any future layout change, instead of being rebuilt from scratch.
+
+**Nothing for you to run** — no database change this time. Reload and look.
+
+---
+
+## 2026-12-05 — The bot now reads the client's existing appointment itself (Issue #98)
+
+**What it does:** You no longer type in a client's current appointment. The bot reads it off the portal whenever it signs in as them, and keeps it up to date by itself.
+
+The client's card gains a **HOLDS** line:
+
+```
+HOLDS   OFC 16 Nov 27 · consular 22 Nov 27    read 2h ago
+```
+
+**Why:** A typed date goes out of date the moment a client is rescheduled, and it fails quietly when it does — a wrong date either refuses good slots or lets useless ones through, and nothing on screen tells you which. Reading it removes the typing and the staleness together.
+
+**It costs nothing.** "Check all logins" already signs in as every client and lands on exactly the page that shows their appointment. Reading what is already on the screen adds no extra requests — so every login check refreshes every client's dates for free.
+
+**Two appointments, not one.** The portal books an OFC appointment and a consular one, and which matters depends on which you are hunting. Comparing an OFC search against the consular date would refuse perfectly good slots. The bot now picks the right one by the page it is on.
+
+**What changed for you:**
+- The **Current appointment** box you type in still works, and still wins if you fill it in for a client the bot has not yet signed in as. Once it has, the read value takes over.
+- The card says **when** it was read. A date read three weeks ago looks exactly as trustworthy as one read this morning unless the card says otherwise — and a stale one silently refuses slots that really are improvements.
+- A client who holds no appointment is stored as holding none, so a used or cancelled appointment stops blocking their search instead of lingering.
+
+**One step for you:** needs `sql/08-portal-appointments.sql` run once in Supabase, like the previous ones.
+
+**Built from two real captures, not guesswork.** We read the actual page for a client holding both appointments and for one holding none. That corrected two things straight away: a rival extension looks for the dates somewhere they are not on this portal, and the date is written as "Tuesday, November 16, 2027", not the format I had assumed — a parser built on my guess would have found nothing and done nothing, silently.
+
+**Tested:** 15 checks on the reader, including both real captures exactly as the portal wrote them, a client with only one of the two, an empty card, a card saying "No appointments" (which must never become a date), and impossible dates such as 31 February. Then 13 on choosing the right one: on the OFC page a date is judged against the OFC appointment, on the consular page against the consular one — the same date being refused on one page and accepted on the other, which is the whole point. All 28 passing, plus the 20 from the previous two changes. Not yet run against the live site.
+
+---
+
+## 2026-12-05 — Only take a date that is actually an improvement (Issue #97)
+
+**What it does:** A new **Current appointment** box beside the other date rules, in the booking panel and the Edit box. Put in the date the client already holds, and the bot refuses anything on or after it.
+
+Underneath it says plainly: *"Only dates before 15 Jan 27"*.
+
+**Why:** Most of your clients are rescheduling — they already have an appointment and want an earlier one. A slot that fits their date range but falls on or after the date they already hold is no improvement, and taking it is worse than taking nothing: it spends the booking and can lose them the date they had.
+
+Until now the only way to avoid that was to set the range end just before their current appointment by hand — which has to be redone every time that appointment moves, and fails silently when it is forgotten.
+
+Leave it blank for a client booking for the first time and nothing changes for them.
+
+**Tested:** 13 checks — a date before the held appointment is taken, the same day and anything after is refused, the day before is taken, the reason given names it, out-of-range still explains itself first, it works alongside excluded dates and minimum notice, and a malformed or empty value can never widen the window. All passing.
+
+---
+
+## 2026-12-05 — Release windows no longer start late (Issue #96)
+
+**What it does:** Fixes a fault in the release windows shipped last week. They now begin on time.
+
+**Why:** The bot picked its waiting time once and then waited the whole of it, without checking whether a window was about to open. So with the normal 10–15 second gap and a window opening in 3 seconds, it waited the full gap and arrived 11 seconds late — losing a tenth of a two-minute window, and a quarter of a one-minute one. The shorter the window, the more of it was lost, which is backwards: short windows are the whole point.
+
+Found while reading a rival extension that had the fix as a named piece of code with the reason written beside it. Mine to fix — it was in the version you have been running since last week.
+
+**What changed for you:** If you have release windows switched on, they now start when you set them to. Nothing else changes: with the feature off, the waiting is byte-for-byte what it was.
+
+**Tested:** 7 checks with a fake clock, including the exact failing case — at :25:57 with a window at :26, the wait is now clamped to 3 seconds instead of 10–15. Also that it never clamps when already inside a window, never clamps when the next window is further off than the gap, and does nothing at all when the feature is off. All passing.
+
+---
+
 ## 2026-11-28 — Tidy the Automation checkboxes in the Edit box
 
 **What it does:** The four Automation checkboxes — Auto-Login, Auto-Dashboard, Auto-Select, Auto-Submit — now sit in a neat two-by-two block, each tick next to its own label.

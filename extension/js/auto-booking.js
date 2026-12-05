@@ -80,15 +80,37 @@
   // Which window we are inside, or null. A window may run past the hour
   // (":58 for 5 minutes"), so the offset is taken modulo the hour and wrapped
   // rather than compared on the minute hand alone.
-  function currentReleaseWindow(now) {
-    if (!__relWin.enabled) return null;
-    const d = now || new Date();
-    const minuteOfHour = d.getMinutes();
+  function windowAtMinute(minuteOfHour) {
     for (const w of __relWin.windows) {
       const offset = ((minuteOfHour - w.startMinute) + 60) % 60;
       if (offset < w.durationMinutes) return w;
     }
     return null;
+  }
+
+  function currentReleaseWindow(now) {
+    if (!__relWin.enabled) return null;
+    return windowAtMinute((now || new Date()).getMinutes());
+  }
+
+  // #96 How long until the next window opens, or Infinity if none will.
+  //
+  // Without this, a slow gap sleeps straight through the start of a window:
+  // randomGapMs() picks its value once and the caller sleeps the whole of it.
+  // A 14s gap with a window opening in 3s arrives 11 seconds late — 12% of a
+  // two-minute window, a quarter of a one-minute one. The shorter the window,
+  // the more of it is lost, and short windows are the point of the feature.
+  function msToNextWindow(now) {
+    if (!__relWin.enabled || !__relWin.windows.length) return Infinity;
+    const d = now || new Date();
+    if (windowAtMinute(d.getMinutes())) return 0;        // already inside
+    const secIntoMinute = d.getSeconds() + d.getMilliseconds() / 1000;
+    for (let add = 1; add <= 60; add++) {
+      if (windowAtMinute((d.getMinutes() + add) % 60)) {
+        return (add * 60 - secIntoMinute) * 1000;
+      }
+    }
+    return Infinity;
   }
 
   // Tags each check, so the dashboard can later say whether slots really do
@@ -138,7 +160,17 @@
   }
   function randomGapMs() {
     const { lo, hi } = gapBoundsMs();
-    return lo + Math.random() * (hi - lo);
+    const gap = lo + Math.random() * (hi - lo);
+
+    // #96 Never sleep past the opening of a window. Inside one already, the
+    // fast pair stands untouched. Otherwise, if a window opens before this gap
+    // would end, sleep only up to its opening and let the next call pick the
+    // faster pair. The floor keeps a near-zero remainder from spinning the
+    // countdown loop.
+    if (currentReleaseWindow()) return gap;
+    const toWin = msToNextWindow();
+    if (!Number.isFinite(toWin) || toWin >= gap) return gap;
+    return Math.max(1000, toWin);
   }
 
   // #58 Bounded submit retries on a throttle. Small on purpose: the site meters
@@ -2498,6 +2530,7 @@
     const bits = [];
     if (n) bits.push(n + " excluded");
     if (d) bits.push(d + "d notice");
+    if (__dateRules.currentAppt) bits.push("before " + __dateRules.currentAppt);
     return bits.length ? "— " + bits.join(", ") : "— none set";
   }
 
@@ -2542,6 +2575,27 @@
         }
       }
     }
+    // #97 Say plainly what the held appointment means for this client.
+    const ca = document.getElementById("ab-current-appt");
+    const caEcho = document.getElementById("ab-current-appt-echo");
+    if (ca && caEcho) {
+      const v = String(ca.value || "").trim();
+      if (v) {
+        caEcho.style.color = "#1e8449";
+        caEcho.textContent = "Only dates before " + abFmtDate(v);
+      } else if (__dateRules.currentAppt) {
+        // #98 An empty box does NOT mean no rule. The appointment is normally
+        // read off the portal, so leaving this blank is the usual case — and a
+        // blank echo beside an armed rule reads as "nothing is set", which is
+        // the opposite of the truth. Name the rule and where it came from.
+        caEcho.style.color = "#1e8449";
+        caEcho.textContent = "Only dates before " + abFmtDate(__dateRules.currentAppt) +
+          (__dateRules.currentApptSource === "portal" ? " — read from the portal" : "");
+      } else {
+        caEcho.textContent = "";
+        caEcho.style.color = "#777";
+      }
+    }
     const sum = document.getElementById("ab-rules-summary");
     if (sum) sum.textContent = abRulesSummary();
   }
@@ -2552,17 +2606,33 @@
     const exRaw = document.getElementById("ab-excluded")?.value || "";
     const parsed = abParseExcluded(exRaw);
     const notice = Math.max(0, Math.floor(Number(document.getElementById("ab-min-notice")?.value) || 0));
-
-    loadDateRules({ excludedDates: parsed.dates, minimumNoticeDays: notice });
-    abUpdateRuleEchoes();
+    const currentAppt = String(document.getElementById("ab-current-appt")?.value || "").trim();
 
     const d = await new Promise((r) => chrome.storage.local.get(["loginDetails", "userProfilesList"], r));
     const username = d.loginDetails?.username;
     const profiles = d.userProfilesList || [];
     const prof = username ? profiles.find((x) => x.username === username) : null;
+
+    // #98 The portal-read appointments have to travel with the typed fields.
+    // This used to pass a bare object of the three panel values, so
+    // loadDateRules saw no portal date and fell back to the typed box — which
+    // is normally empty, because #98 exists precisely so nobody has to type it.
+    // Touching ANY rule here therefore dropped the strongest guard we have,
+    // silently, and the next slot on or after the client's existing
+    // appointment would have been taken as though it were an improvement.
+    loadDateRules({
+      excludedDates: parsed.dates,
+      minimumNoticeDays: notice,
+      currentAppointmentDate: currentAppt,
+      portalOfcDate: prof ? prof.portalOfcDate : "",
+      portalConsularDate: prof ? prof.portalConsularDate : "",
+    });
+    abUpdateRuleEchoes();
+
     if (!prof) return;
     prof.excludedDates = parsed.dates;
     prof.minimumNoticeDays = notice;
+    prof.currentAppointmentDate = currentAppt;
     await new Promise((r) => chrome.storage.local.set({ userProfilesList: profiles }, r));
     if (SUPABASE_ENABLED && SupabaseSync.isReady()) {
       try { SupabaseSync.pushProfile(prof); } catch (e) { /* offline is fine; local stands */ }
@@ -2576,6 +2646,8 @@
     if (!ex || !mn) return;
     ex.value = (profile && Array.isArray(profile.excludedDates) ? profile.excludedDates : []).map(abFmtDate).join(", ");
     mn.value = (profile && profile.minimumNoticeDays) || "";
+    const ca = document.getElementById("ab-current-appt");
+    if (ca) ca.value = (profile && profile.currentAppointmentDate) || "";
     abUpdateRuleEchoes();
     // Echo as they type; save when they leave the field, so a half-typed date
     // is never written.
@@ -2583,6 +2655,7 @@
     mn.addEventListener("input", abUpdateRuleEchoes);
     ex.addEventListener("change", abSaveRules);
     mn.addEventListener("change", abSaveRules);
+    document.getElementById("ab-current-appt")?.addEventListener("change", abSaveRules);
     document.getElementById("ab-end-date")?.addEventListener("change", abUpdateRuleEchoes);
   }
 
@@ -2810,6 +2883,9 @@
   async function handleDashboard(settings) {
     const activeUser = settings.loginDetails?.username || "";
     trackEvent(EVENT_TYPES.DASHBOARD, "Reached dashboard", activeUser);
+    // #98 Same read on the ordinary login, so a client started directly also
+    // refreshes their dates rather than only on a sweep.
+    captureAppointments(activeUser);
 
     // Check if we came here to logout after severe error (1015/429/CF blocked)
     const severeLogoutReason = sessionStorage.getItem("__abSevereLogout");
@@ -3141,6 +3217,12 @@
                        title="Days this client cannot take, even if a slot appears."
                        style="display:block;width:260px;margin-top:3px;padding:4px 8px;border:1px solid #ccc;border-radius:4px;font-weight:400;">
                 <div id="ab-excluded-echo" style="font-size:11px;margin-top:3px;min-height:13px;color:#777;font-weight:400;"></div>
+              </label>
+              <label style="font-size:12px;font-weight:600;">Current appointment
+                <input type="date" id="ab-current-appt"
+                       title="The appointment this client already holds. Anything on or after it is refused as no improvement."
+                       style="display:block;margin-top:3px;padding:4px 8px;border:1px solid #ccc;border-radius:4px;font-weight:400;">
+                <div id="ab-current-appt-echo" style="font-size:11px;margin-top:3px;min-height:13px;color:#777;font-weight:400;"></div>
               </label>
               <label style="font-size:12px;font-weight:600;">Min. notice (days)
                 <input type="number" id="ab-min-notice" min="0" step="1" placeholder="0"
@@ -5428,6 +5510,98 @@
     return true;
   }
 
+  // ─── #98 THE APPOINTMENTS A CLIENT ALREADY HOLDS ─────────────────
+  //
+  // Read from the portal home page rather than typed, because a typed date goes
+  // stale the moment a client is rescheduled and fails silently when it does.
+  //
+  // Captured from the live page, not guessed. A client holding both:
+  //
+  //   <p id="appointment-card">OFC: Tuesday, November 16, 2027 08:30 AM<br>
+  //                            Consular: Monday, November 22, 2027 08:00 AM</p>
+  //
+  // A client holding none: the element is absent entirely — no empty card, no
+  // "No appointments" sentence. That is what makes this safe; there is nothing
+  // ambiguous to misread into a date.
+  //
+  // Two corrections the capture forced: a competitor reads span.text-bold,
+  // which matches nothing here, and the format is "Tuesday, November 16, 2027",
+  // not "16 Nov 2027" — a parser built on that assumption would have matched
+  // nothing and done nothing, quietly.
+  const APPT_MONTHS = {
+    january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+    july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  };
+
+  // "Tuesday, November 16, 2027 08:30 AM" -> "2027-11-16". Anything that does
+  // not match exactly yields "" rather than a guess.
+  function parseApptDate(text) {
+    const m = String(text || "").match(/([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})/);
+    if (!m) return "";
+    const mo = APPT_MONTHS[m[1].toLowerCase()];
+    const day = parseInt(m[2], 10);
+    const year = parseInt(m[3], 10);
+    if (!mo || !(day >= 1 && day <= 31) || !(year >= 2000 && year <= 2100)) return "";
+    // Reject the 31st of a 30-day month rather than rolling it into the next.
+    const d = new Date(Date.UTC(year, mo - 1, day));
+    if (d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== day) return "";
+    return year + "-" + String(mo).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+  }
+
+  // Each label is read independently: a missing "Consular:" leaves that date
+  // blank and never inherits from the other. That covers a client holding only
+  // one appointment, which could not be captured because none exists today.
+  function readPortalAppointments() {
+    const el = document.getElementById("appointment-card");
+    if (!el) return { ofc: "", consular: "", found: false };
+    const text = (el.innerText || el.textContent || "");
+    const pick = (label) => {
+      const re = new RegExp(label + "\\s*:([^\\n\\r]*)", "i");
+      const m = text.match(re);
+      return m ? parseApptDate(m[1]) : "";
+    };
+    return { ofc: pick("OFC"), consular: pick("Consular"), found: true };
+  }
+
+  // Reads the card and stores both dates on the client, with when it was read.
+  // Called wherever we already stand on the home page — the login sweep and the
+  // ordinary login both land there — so this costs no extra page view.
+  //
+  // A client holding none has no card, and that is stored as such rather than
+  // left at a stale previous value: an appointment that has been used or
+  // cancelled must stop refusing slots.
+  async function captureAppointments(username) {
+    if (!username) return null;
+    const got = readPortalAppointments();
+    if (!got.found) {
+      // No card. Only record that when we are certain we are on the home page,
+      // so a read taken mid-navigation cannot wipe a good value.
+      const path = String(location.pathname || "").toLowerCase();
+      if (!/^\/[a-z]{2}-[a-z]{2}\/?$/i.test(path)) return null;
+    }
+    try {
+      const d = await new Promise((r) => chrome.storage.local.get(["userProfilesList"], r));
+      const profiles = d.userProfilesList || [];
+      const prof = profiles.find((x) => x.username === username);
+      if (!prof) return null;
+      const before = (prof.portalOfcDate || "") + "|" + (prof.portalConsularDate || "");
+      prof.portalOfcDate = got.ofc || "";
+      prof.portalConsularDate = got.consular || "";
+      prof.portalAppointmentsReadAt = new Date().toISOString();
+      await new Promise((r) => chrome.storage.local.set({ userProfilesList: profiles }, r));
+      if (SUPABASE_ENABLED && SupabaseSync.isReady()) {
+        try { SupabaseSync.pushProfile(prof); } catch (e) { /* offline is fine; local stands */ }
+      }
+      const after = (got.ofc || "") + "|" + (got.consular || "");
+      log(`[appt] ${username} — OFC ${got.ofc || "none"}, consular ${got.consular || "none"}` +
+          (before !== "|" && before !== after ? " (changed)" : ""));
+      return got;
+    } catch (e) {
+      log("[appt] could not store appointments: " + (e && e.message));
+      return null;
+    }
+  }
+
   // ─── #94 PER-CLIENT DATE RULES ───────────────────────────────────
   //
   // The window was only ever a start and an end date, so the bot would take a
@@ -5437,7 +5611,7 @@
   // Held in module state rather than read per call: the booking path takes its
   // dates from the panel's DOM inputs, not from a profile object, and the hot
   // path must not hit storage once per candidate date.
-  let __dateRules = { excluded: new Set(), minNoticeDays: 0 };
+  let __dateRules = { excluded: new Set(), minNoticeDays: 0, currentAppt: "" };
 
   // Loaded when the booking panel is populated, from the same profile the
   // dates come from. Absent fields mean "no rule", so a client without them —
@@ -5446,13 +5620,30 @@
   function loadDateRules(profile) {
     const list = Array.isArray(profile && profile.excludedDates) ? profile.excludedDates : [];
     const n = Number(profile && profile.minimumNoticeDays);
+    // #97/#98 The appointment the client already holds. Anything on or after it
+    // is no improvement, so it is refused however well it fits the range.
+    //
+    // The portal books TWO appointments and which one matters depends on which
+    // is being hunted: comparing an OFC hunt against the consular date would
+    // refuse perfectly good slots. Read from the portal where we have it (#98),
+    // falling back to the typed value (#97) for a client we have not yet seen
+    // signed in.
+    const onOfc = /ofc-schedule/i.test(String(location.pathname || ""));
+    const fromPortal = String(
+      (profile && (onOfc ? profile.portalOfcDate : profile.portalConsularDate)) || ""
+    ).trim();
+    const typed = String((profile && profile.currentAppointmentDate) || "").trim();
+    const cur = fromPortal || typed;
     __dateRules = {
       excluded: new Set(list.filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "").trim()))),
       minNoticeDays: Number.isFinite(n) && n > 0 ? Math.floor(n) : 0,
+      currentAppt: /^\d{4}-\d{2}-\d{2}$/.test(cur) ? cur : "",
+      currentApptSource: fromPortal ? "portal" : (typed ? "typed" : ""),
     };
-    if (__dateRules.excluded.size || __dateRules.minNoticeDays) {
+    if (__dateRules.excluded.size || __dateRules.minNoticeDays || __dateRules.currentAppt) {
       log(`[dates] rules loaded — ${__dateRules.excluded.size} excluded date(s), ` +
-          `${__dateRules.minNoticeDays} day(s) minimum notice`);
+          `${__dateRules.minNoticeDays} day(s) minimum notice` +
+          (__dateRules.currentAppt ? `, earlier than ${__dateRules.currentAppt}` : ""));
     }
     return __dateRules;
   }
@@ -5469,6 +5660,11 @@
   function dateRefusalReason(dateStr, startStr, endStr) {
     if (!isDateInRange(dateStr, startStr, endStr)) return "out of range";
     if (__dateRules.excluded.has(dateStr)) return "excluded";
+    // #97 String compare is safe and exact here: both sides are YYYY-MM-DD, so
+    // this avoids a Date round-trip and the timezone question that comes with it.
+    if (__dateRules.currentAppt && dateStr >= __dateRules.currentAppt) {
+      return "not earlier than current appointment";
+    }
     if (__dateRules.minNoticeDays > 0) {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
@@ -6743,6 +6939,10 @@
           await finishVerify(verifyUser, VERIFY_STATE.HEALTHY, "reached terms/consent page");
           return;
         }
+        // #98 On the home page with this client signed in — the one moment
+        // their appointment card is on screen. Read it before signing out; the
+        // sweep has already paid for this page view.
+        await captureAppointments(verifyUser);
         await finishVerify(verifyUser, VERIFY_STATE.HEALTHY, "reached dashboard");
         return;
       }
