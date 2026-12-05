@@ -198,6 +198,18 @@
     }
   }
 
+  // #97 The appointment this client already holds: any slot on or after it is
+  // no improvement, so it is refused however well it fits the range.
+  function updateCurrentApptEcho() {
+    const input = document.getElementById("edit-current-appt");
+    const echo = document.getElementById("edit-current-appt-echo");
+    if (!input || !echo) return;
+    const v = String(input.value || "").trim();
+    if (!v) { echo.textContent = ""; echo.className = "field-echo"; return; }
+    echo.className = "field-echo is-ok";
+    echo.textContent = "Only dates before " + fmtEchoDate(v);
+  }
+
   function updateNoticeEcho() {
     const input = document.getElementById("edit-min-notice");
     const echo = document.getElementById("edit-min-notice-echo");
@@ -2968,6 +2980,7 @@
   // window can turn a fine notice period into an impossible one.
   document.getElementById("edit-excluded-dates")?.addEventListener("input", updateExcludedEcho);
   document.getElementById("edit-min-notice")?.addEventListener("input", updateNoticeEcho);
+  document.getElementById("edit-current-appt")?.addEventListener("change", updateCurrentApptEcho);
   document.getElementById("edit-end-date")?.addEventListener("change", updateNoticeEcho);
   document.getElementById("edit-start-date")?.addEventListener("change", updateNoticeEcho);
 
@@ -3251,8 +3264,11 @@
       if (exField) exField.value = (profile.excludedDates || []).map(fmtEchoDate).join(", ");
       const mnField = document.getElementById("edit-min-notice");
       if (mnField) mnField.value = profile.minimumNoticeDays || "";
+      const caField = document.getElementById("edit-current-appt");
+      if (caField) caField.value = profile.currentAppointmentDate || "";
       updateExcludedEcho();
       updateNoticeEcho();
+      updateCurrentApptEcho();
       calcTotalPrice();
 
       // Automation
@@ -3307,6 +3323,7 @@
       // under the field before saving, so nothing is dropped silently.
       excludedDates: window.ABDateRules.parseExcluded(document.getElementById("edit-excluded-dates")?.value).dates,
       minimumNoticeDays: Math.max(0, Math.floor(Number(document.getElementById("edit-min-notice")?.value) || 0)),
+      currentAppointmentDate: String(document.getElementById("edit-current-appt")?.value || "").trim(),
       agreedPrice: String((parseInt(document.getElementById("edit-price").value) || 0) * (parseInt(document.getElementById("edit-applicants").value) || 1)),
       autoLogin: document.getElementById("edit-auto-login").checked,
       autoDashboard: document.getElementById("edit-auto-dashboard").checked,
@@ -3650,6 +3667,8 @@
     if (exReset) exReset.value = "";
     const mnReset = document.getElementById("edit-min-notice");
     if (mnReset) mnReset.value = "";
+    const caReset = document.getElementById("edit-current-appt");
+    if (caReset) caReset.value = "";
     updateExcludedEcho();
     updateNoticeEcho();
     document.getElementById("edit-auto-login").checked = true;

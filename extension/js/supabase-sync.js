@@ -364,6 +364,9 @@ const SupabaseSync = (() => {
         ? profile.excludedDates : null,
       minimum_notice_days: Number(profile.minimumNoticeDays) > 0
         ? Math.floor(Number(profile.minimumNoticeDays)) : null,
+      // #97 The appointment they already hold; anything on or after it is no
+      // improvement. Null for a client booking for the first time.
+      current_appointment_date: profile.currentAppointmentDate || null,
     };
 
     // Security questions — local format is object { "question": "answer" }
@@ -430,6 +433,7 @@ const SupabaseSync = (() => {
           // which reads as "no rule" — so it behaves exactly as before.
           excludedDates: Array.isArray(p.excluded_dates) ? p.excluded_dates : [],
           minimumNoticeDays: Number(p.minimum_notice_days) > 0 ? Number(p.minimum_notice_days) : 0,
+          currentAppointmentDate: p.current_appointment_date || "",
           // #85 Last login-check result, from whichever machine ran it. Null on
           // a project that has not had sql/04-login-health.sql applied yet; the
           // dashboard reads that as "no cloud result" and keeps using whatever

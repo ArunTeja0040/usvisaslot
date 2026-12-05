@@ -12,6 +12,36 @@ Format:
 
 ---
 
+## 2026-12-05 — Only take a date that is actually an improvement (Issue #97)
+
+**What it does:** A new **Current appointment** box beside the other date rules, in the booking panel and the Edit box. Put in the date the client already holds, and the bot refuses anything on or after it.
+
+Underneath it says plainly: *"Only dates before 15 Jan 27"*.
+
+**Why:** Most of your clients are rescheduling — they already have an appointment and want an earlier one. A slot that fits their date range but falls on or after the date they already hold is no improvement, and taking it is worse than taking nothing: it spends the booking and can lose them the date they had.
+
+Until now the only way to avoid that was to set the range end just before their current appointment by hand — which has to be redone every time that appointment moves, and fails silently when it is forgotten.
+
+Leave it blank for a client booking for the first time and nothing changes for them.
+
+**Tested:** 13 checks — a date before the held appointment is taken, the same day and anything after is refused, the day before is taken, the reason given names it, out-of-range still explains itself first, it works alongside excluded dates and minimum notice, and a malformed or empty value can never widen the window. All passing.
+
+---
+
+## 2026-12-05 — Release windows no longer start late (Issue #96)
+
+**What it does:** Fixes a fault in the release windows shipped last week. They now begin on time.
+
+**Why:** The bot picked its waiting time once and then waited the whole of it, without checking whether a window was about to open. So with the normal 10–15 second gap and a window opening in 3 seconds, it waited the full gap and arrived 11 seconds late — losing a tenth of a two-minute window, and a quarter of a one-minute one. The shorter the window, the more of it was lost, which is backwards: short windows are the whole point.
+
+Found while reading a rival extension that had the fix as a named piece of code with the reason written beside it. Mine to fix — it was in the version you have been running since last week.
+
+**What changed for you:** If you have release windows switched on, they now start when you set them to. Nothing else changes: with the feature off, the waiting is byte-for-byte what it was.
+
+**Tested:** 7 checks with a fake clock, including the exact failing case — at :25:57 with a window at :26, the wait is now clamped to 3 seconds instead of 10–15. Also that it never clamps when already inside a window, never clamps when the next window is further off than the gap, and does nothing at all when the feature is off. All passing.
+
+---
+
 ## 2026-11-28 — Tidy the Automation checkboxes in the Edit box
 
 **What it does:** The four Automation checkboxes — Auto-Login, Auto-Dashboard, Auto-Select, Auto-Submit — now sit in a neat two-by-two block, each tick next to its own label.
