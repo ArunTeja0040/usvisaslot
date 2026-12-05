@@ -12,6 +12,35 @@ Format:
 
 ---
 
+## 2026-12-05 — The bot now reads the client's existing appointment itself (Issue #98)
+
+**What it does:** You no longer type in a client's current appointment. The bot reads it off the portal whenever it signs in as them, and keeps it up to date by itself.
+
+The client's card gains a **HOLDS** line:
+
+```
+HOLDS   OFC 16 Nov 27 · consular 22 Nov 27    read 2h ago
+```
+
+**Why:** A typed date goes out of date the moment a client is rescheduled, and it fails quietly when it does — a wrong date either refuses good slots or lets useless ones through, and nothing on screen tells you which. Reading it removes the typing and the staleness together.
+
+**It costs nothing.** "Check all logins" already signs in as every client and lands on exactly the page that shows their appointment. Reading what is already on the screen adds no extra requests — so every login check refreshes every client's dates for free.
+
+**Two appointments, not one.** The portal books an OFC appointment and a consular one, and which matters depends on which you are hunting. Comparing an OFC search against the consular date would refuse perfectly good slots. The bot now picks the right one by the page it is on.
+
+**What changed for you:**
+- The **Current appointment** box you type in still works, and still wins if you fill it in for a client the bot has not yet signed in as. Once it has, the read value takes over.
+- The card says **when** it was read. A date read three weeks ago looks exactly as trustworthy as one read this morning unless the card says otherwise — and a stale one silently refuses slots that really are improvements.
+- A client who holds no appointment is stored as holding none, so a used or cancelled appointment stops blocking their search instead of lingering.
+
+**One step for you:** needs `sql/08-portal-appointments.sql` run once in Supabase, like the previous ones.
+
+**Built from two real captures, not guesswork.** We read the actual page for a client holding both appointments and for one holding none. That corrected two things straight away: a rival extension looks for the dates somewhere they are not on this portal, and the date is written as "Tuesday, November 16, 2027", not the format I had assumed — a parser built on my guess would have found nothing and done nothing, silently.
+
+**Tested:** 15 checks on the reader, including both real captures exactly as the portal wrote them, a client with only one of the two, an empty card, a card saying "No appointments" (which must never become a date), and impossible dates such as 31 February. Then 13 on choosing the right one: on the OFC page a date is judged against the OFC appointment, on the consular page against the consular one — the same date being refused on one page and accepted on the other, which is the whole point. All 28 passing, plus the 20 from the previous two changes. Not yet run against the live site.
+
+---
+
 ## 2026-12-05 — Only take a date that is actually an improvement (Issue #97)
 
 **What it does:** A new **Current appointment** box beside the other date rules, in the booking panel and the Edit box. Put in the date the client already holds, and the bot refuses anything on or after it.

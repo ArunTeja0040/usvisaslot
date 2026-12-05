@@ -957,6 +957,28 @@
                   mode is set once and never looked at again; what is owed gets
                   looked at constantly, so it earns the space. Owner only, same
                   rule as PRICE above. */ ""}
+            ${/* #98 What the client already holds, read from the portal during a
+                  login check. Shown with WHEN it was read: a date from three
+                  weeks ago looks exactly as authoritative as one from this
+                  morning unless the card says so, and a stale one silently
+                  refuses slots that are in fact improvements. */ ""}
+            ${(() => {
+              const ofc = profile.portalOfcDate || "";
+              const con = profile.portalConsularDate || "";
+              const typed = profile.currentAppointmentDate || "";
+              if (staffMode || (!ofc && !con && !typed)) return "";
+              const when = profile.portalAppointmentsReadAt;
+              const parts = [];
+              if (ofc) parts.push("OFC " + fmtEchoDate(ofc));
+              if (con) parts.push("consular " + fmtEchoDate(con));
+              const body = parts.length
+                ? esc(parts.join(" \u00b7 ")) + (when ? ` <span class="note-when">read ${timeAgo(when)}</span>` : "")
+                : esc(fmtEchoDate(typed)) + ` <span class="note-when">set by you</span>`;
+              return `<div class="card-detail">
+                <span class="detail-label">HOLDS</span>
+                <span class="detail-value">${body}</span>
+              </div>`;
+            })()}
             ${staffMode ? "" : `<div class="card-detail">
               <span class="detail-label">ADVANCE</span>
               <span class="detail-value">${
