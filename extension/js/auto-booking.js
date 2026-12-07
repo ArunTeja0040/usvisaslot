@@ -185,6 +185,23 @@
   // off part-way through its own retry sequence.
   const GRAB_MAX_MS = 240 * 1000;
 
+  // ─── #87 SUBMIT VERDICT WAIT ─────────────────────────────────────
+  //
+  // The portal's booking reply is its own deterministic JSON verdict. Giving up
+  // on it falls back to watching the page, which is a weaker signal — a submit
+  // that WAS answered gets recorded as "unknown".
+  //
+  // Live log 2026-10-28, CHENNAI VAC, five consecutive attempts: 37.0s, 37.6s,
+  // 37.7s, 37.9s, then 50.5s. The fifth passed the old 45s wait and brushed the
+  // 50s outer timeout, so its answer was thrown away. The old numbers were sized
+  // against an earlier ~34s measurement; the portal has got slower.
+  //
+  // 75s against an observed 50.5s leaves real headroom without waiting forever.
+  // Cycling is stopped during a submit, so a longer wait costs no scan time — it
+  // buys the portal's own answer instead of an inference.
+  const SUBMIT_VERDICT_WAIT_MS = 75000;   // #87 was 45000
+  const SUBMIT_OUTER_TIMEOUT_MS = 80000;  // #87 was 50000 — must exceed the wait
+
   const MAX_PARALLEL_STRIKES = 3;          // #46b after this many timeout rounds in a row, bench parallel
   const PARALLEL_BENCH_MS = 5 * 60 * 1000;  // #46b run pure-sequential this long before re-testing parallel
   let __parallelTimeoutStreak = 0;         // #46b consecutive parallel rounds that fully timed out
@@ -4434,6 +4451,73 @@
   }
 
   // Cloudflare visible challenge hit during cycling → alert operator (remote-desktop solve), reload OFC to show checkbox, auto-resume after solve.
+  // #88 Say it out loud.
+  //
+  // The whole cost of a Cloudflare challenge is how long it takes a person to
+  // click the checkbox. Detection is already fast; the human is the slow part.
+  // A Telegram message noticed twenty minutes later is twenty minutes of not
+  // scanning — a voice heard at the machine is about two seconds.
+  //
+  // Web Speech API on purpose, NOT chrome.tts: no new manifest permission, so
+  // nothing extra for a Web Store reviewer to question.
+  function speakAlert(text) {
+    try {
+      if (!window.speechSynthesis || typeof SpeechSynthesisUtterance !== "function") return;
+      // Default ON: this only fires when something is already blocking the bot,
+      // which is exactly when the operator needs telling. `abVoiceAlerts: false`
+      // turns it off; Telegram keeps firing either way.
+      chrome.storage.local.get(["abVoiceAlerts"], (d) => {
+        try {
+          if (d && d.abVoiceAlerts === false) return;
+          window.speechSynthesis.cancel();        // never queue stale alerts
+          const u = new SpeechSynthesisUtterance(String(text || ""));
+          u.rate = 1;
+          u.volume = 1;
+          window.speechSynthesis.speak(u);
+        } catch (e) {}
+      });
+    } catch (e) { /* a browser without speech must never break the flow */ }
+  }
+
+  // Is this window the recovery window the service worker opened?
+  function isCfRecoveryWindow() {
+    try { return new URLSearchParams(location.search).get("abrecovery") === "1"; }
+    catch (e) { return false; }
+  }
+
+  // #88 The recovery window reports in once it is sitting on a clean portal
+  // page, and the service worker answers by telling this tab to carry on.
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.action !== "cfResume") return;
+    speakAlert("Cloudflare cleared. Resuming.");
+    log("[cf] recovery window cleared the challenge — resuming");
+    setStatus("✅ Cloudflare cleared — resuming");
+    // This tab never navigated, so the booking panel and its inputs are still
+    // there and startCycling() can read them as usual. Reload only if that
+    // somehow fails, which falls back onto the proven restore-on-load path.
+    try {
+      sessionStorage.removeItem("ab-cycling-state");
+      startCycling();
+    } catch (e) {
+      log("[cf] resume in place failed (" + (e && e.message) + ") — reloading");
+      window.location.reload();
+    }
+  });
+
+  // #88 Running inside the recovery window: the moment this page is a normal
+  // portal page rather than a challenge, say so and let the worker close us.
+  async function reportRecoveryCleared() {
+    if (!isCfRecoveryWindow()) return;
+    for (let i = 0; i < 120; i++) {           // up to ~4 minutes of patience
+      if (!isCloudflareBlocked()) {
+        try { chrome.runtime.sendMessage({ action: "cfRecoveryCleared" }); } catch (e) {}
+        return;
+      }
+      await sleep(2000);
+    }
+  }
+
+
   async function handleCloudflareChallenge(activeUser) {
     if (window.__cfChallengeHandling) return;
     window.__cfChallengeHandling = true;
@@ -4465,6 +4549,29 @@
     };
     sessionStorage.setItem("ab-cycling-state", JSON.stringify(state));
 
+    // #88 Tell whoever is at the machine, out loud, now. The checkbox itself is
+    // theirs to click — this only shortens how long it waits for them.
+    speakAlert("Cloudflare check. Click the checkbox.");
+
+    // #88 Prefer a separate recovery window: clearing the challenge there clears
+    // it for the whole profile, because the cookie jar is shared. So this tab
+    // never reloads and resumes with its state already in place.
+    let recoveryOpen = false;
+    try {
+      const r = await new Promise((resolve) =>
+        chrome.runtime.sendMessage({ action: "cfOpenRecovery" }, (resp) =>
+          resolve(chrome.runtime.lastError ? null : resp)));
+      recoveryOpen = !!(r && r.ok);
+    } catch (e) {}
+
+    if (recoveryOpen) {
+      setStatus("🛡️ Cloudflare — solve the checkbox in the window that just opened. This tab is holding.");
+      // Deliberately stay put: `cfResume` from the service worker restarts us.
+      window.__cfChallengeHandling = false;
+      return;
+    }
+
+    // Fallback: the proven path, unchanged. Reload so the checkbox renders here.
     setStatus("🛡️ Cloudflare challenge — solve the checkbox (remote). Reloading to show it...");
     await sleep(1500);
     // Reload the OFC page so the visible Turnstile checkbox renders for the operator to click.
@@ -4894,7 +5001,7 @@
           // fired retries while the first submit was still in flight — four
           // bookings in five seconds. That IS the "too many requests" the site
           // then complained about. Wait for the real answer instead.
-          const sub = await portalCmd("submit", { num: portalNum, waitMs: 45000 }, 50000);
+          const sub = await portalCmd("submit", { num: portalNum, waitMs: SUBMIT_VERDICT_WAIT_MS }, SUBMIT_OUTER_TIMEOUT_MS);
           if (!sub.ok) { log(`[fastgrab] portal submit failed (${sub.why}) (attempt ${attempt}) — retrying`); continue; }
           portalVerdict = sub.data && sub.data.verdict ? sub.data : null;
           if (portalVerdict) {
@@ -5012,7 +5119,7 @@
             if (portalNum !== null) {
               // #88 Same wait as the first submit. A short wait here would
               // leave the retry blind and we would be guessing again.
-              const r2 = await portalCmd("submit", { num: portalNum, waitMs: 45000 }, 50000);
+              const r2 = await portalCmd("submit", { num: portalNum, waitMs: SUBMIT_VERDICT_WAIT_MS }, SUBMIT_OUTER_TIMEOUT_MS);
               if (!r2.ok) { log(`[fastgrab] portal re-submit failed (${r2.why}) — stopping retries`); break; }
             } else {
               const btn2 = document.getElementById("submitbtn");
@@ -6767,6 +6874,17 @@
     // Initialize Supabase sync from stored config
     if (SUPABASE_ENABLED) {
       try { await SupabaseSync.initFromStorage(); } catch (e) { console.warn("[AutoBook] Supabase init skipped:", e.message); }
+    }
+
+    // #88 This window exists only so the operator can clear a Cloudflare
+    // challenge. It must do nothing else — it is a real portal page, so without
+    // this guard it would see the active automation user and start cycling as
+    // that client in a second tab, doubling their request rate and burning
+    // their page-views. Watch for the challenge to clear, then stand down.
+    if (isCfRecoveryWindow()) {
+      log("[cf] recovery window — watching for the challenge to clear, nothing else");
+      reportRecoveryCleared();
+      return;
     }
 
     const settings = await getSettings();

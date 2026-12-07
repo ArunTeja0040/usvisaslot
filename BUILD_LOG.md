@@ -12,6 +12,99 @@ Format:
 
 ---
 
+## 2026-12-07 — Pushed four built-but-untested fixes to production (#87 #88 #89 #100)
+
+You asked for everything we have built to go to production in one go. **None of
+these four had been tested** — I flagged that and you confirmed, so they went in
+together. Watch them over the next few runs rather than assuming they are fine.
+
+### #87 — the bot was throwing away bookings it had already been told about
+
+When the bot presses Submit, the portal sends back a clear yes-or-no answer. The
+bot waited 45 seconds for it. From a real run on 28 October, five submits in a
+row came back at 37.0s, 37.6s, 37.7s, 37.9s — and then **50.5s**.
+
+That fifth one was past the deadline, so the bot threw the answer away and fell
+back to guessing by looking at the page. The booking was recorded as "unknown"
+when the portal had actually replied.
+
+The 45s figure was set when the portal answered in about 34s. It has got slower.
+**Now 75 seconds.** Nothing is lost by waiting: the bot stops scanning during a
+submit anyway, so the extra time costs no searching — it just buys a real answer
+instead of a guess.
+
+### #88 — a Cloudflare block now says so out loud
+
+Cloudflare blocks already got spotted quickly. The slow part was **you** — a
+Telegram message noticed twenty minutes later is twenty minutes of not scanning.
+
+Now the computer **speaks** when a block appears, and speaks again when it
+clears. It also opens a small separate window to click the checkbox in, so your
+scanning tab never reloads and keeps everything it had. If that window cannot
+open, it falls back to the old reload, so nothing proven was removed.
+
+Voice is on by default. Turn it off with `abVoiceAlerts`.
+
+We do not touch the Cloudflare challenge itself — this only changes where you
+click and how fast you hear about it.
+
+### #89 — the extension was completely dead in Orion browser
+
+Install it in Orion, the dashboard opens, and **not one button works**. No error
+message, nothing in the console. Just silence.
+
+Orion is missing a piece of plumbing Chrome has. Our code asks the browser to do
+something and says "call me back when done". Orion never calls back — it answers
+a different way and ignores the request. About **135 places** in our code wait
+for a call back that never comes.
+
+Rather than rewrite 135 places, a small translator file now sits in front of
+everything and does the calling back itself. Chrome is unaffected. Side benefit:
+this also makes the extension work in Firefox.
+
+**Still broken in Orion:** Google Sheets sync. Orion does not really implement
+the Google sign-in piece. Cloud sync (Supabase) is fine.
+
+### #100 — see the entry below
+
+---
+
+## 2026-12-07 — Clients that get stuck "running on another device" now free themselves (Issue #100)
+
+This is the cause of the 51 stuck clients we cleared by hand yesterday.
+
+**What was happening.** Every two minutes, each machine with the extension loaded sends a tiny "I'm here" ping to the cloud. Separately, when a machine starts a client, it puts its name on that client — a sign saying *this one is mine, nobody else touch it*. That sign is what stops two of your machines logging into the same visa account at once.
+
+The only thing that ever took a sign down was this rule: *if a machine has gone quiet for 10 minutes, release everything it was holding.*
+
+Those two things never spoke to each other. The ping only ever meant "the extension is loaded" — it did not mean "I'm running something". So a laptop with the dashboard open and nothing happening kept pinging forever, never looked quiet, and sat on its signs **permanently**. That is exactly what you saw: `date test` holding two clients, both showing IDLE, nothing running on them for twenty minutes, and no rule in the system able to let them go.
+
+Meanwhile on your other machines those clients looked busy, so you could not start them.
+
+**What changed.** The two-minute ping now also says *which client this machine is running* — or "nothing". And while it is at it, it lets go of any client it is holding but demonstrably not running.
+
+The machine holding the sign is the only one that knows the truth, so the machine holding the sign is what acts. Nobody guesses about anybody else.
+
+**What changed for you.**
+
+- A client stuck on "running on another device" clears itself within about four minutes. No more clearing by hand in Supabase.
+- Until it clears, the dashboard says why: **Active on Arun-Main — not running it, clearing**. Previously it just said "Active on Arun-Main", which was a lie.
+- Nothing else is different. Login, hunting and booking are untouched.
+
+**One thing you must do first:** run `sql/09-device-running.sql` in Supabase, same as the other SQL files. Until you do, this feature stays switched off and everything behaves exactly as it does today — the extension notices the column is missing, says so once in the log, and carries on. It will not break.
+
+**Two traps I found while building it, both avoided.**
+
+1. **The login check.** "Check all logins" puts a sign on each client as it works through them, but it deliberately does *not* set the "running" flag the booking side uses — if it did, a check could start hunting. So the obvious version of this fix would have released a client in the middle of its login check, and another machine could have logged into the same account at the same moment. The ping now looks at both flags.
+
+2. **Sign-off timing.** In a few places the code takes the flag down a fraction before the sign. In that split second the machine looks like it is holding a client it is not running. So a sign is only released after the mismatch has held for **two pings in a row** — at least two minutes. Every one of those gaps is under a second; a genuine stuck sign lasts forever. Two pings tells them apart cleanly.
+
+Also: if the machine cannot read its own flags, it releases nothing. "I don't know" must never be treated as "I'm running nothing".
+
+**Tested:** 25 new checks — a running client never touched however many pings go by, a login check in progress never touched, an idle machine dropping everything on the second ping, a client re-started between pings getting a fresh two-ping grace, a failed read releasing nothing, the SQL file not yet run, a dead connection, and a failed release being retried rather than forgotten. All 85 checks across six suites passing.
+
+---
+
 ## 2026-12-06 — Fixed: editing a rule wiped the appointment the bot had read (Issue #98 follow-up)
 
 Found this while working out how you would test #96 and #97. It is a bug in what I shipped as #98, not a new feature.

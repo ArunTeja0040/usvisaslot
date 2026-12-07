@@ -34,6 +34,7 @@
                 "https://*.usvisascheduling.com/*"
             ],
             "js": [
+                "js/compat-shim.js",
                 "js/html2canvas.js",
                 "js/supabase-sync.js",
                 "js/date-rules.js",
@@ -46,6 +47,7 @@
                 "https://atlasauth.b2clogin.com/*"
             ],
             "js": [
+                "js/compat-shim.js",
                 "js/supabase-sync.js",
                 "js/date-rules.js",
                 "js/auto-booking.js"
