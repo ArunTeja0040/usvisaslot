@@ -864,6 +864,12 @@
       const activeDeviceName = activeDevice ? activeDevice.name : null;
       const deviceLastSeen = activeDevice && activeDevice.lastSeen ? timeAgo(activeDevice.lastSeen) : null;
       const isStaleDevice = activeDevice && activeDevice.lastSeen && (Date.now() - new Date(activeDevice.lastSeen).getTime() > STALE_DEVICE_THRESHOLD_MS);
+      // #100 The holding device declares what it is running. A claim it does not
+      // match is a leak, and the holder drops it within two heartbeats — so this
+      // says so rather than leaving the client looking busy with nothing on it.
+      // Only judged when the device has actually reported (see cloudDevices).
+      const claimedNotRunning = !!activeDevice && !isStaleDevice &&
+        activeDevice.running !== undefined && activeDevice.running !== profile.username;
 
       // Check rate limit — purely time-based (24h from the timestamp). A stale
       // "rate_limited" status without a fresh timestamp must NOT block forever.
@@ -913,7 +919,7 @@
               ${staffOptionsHtml(cloud.assignedStaffId)}
             </select>
           </div>` : ""}
-          ${activeOnOtherDevice ? `<div class="card-note note-warn">${CARD_ICON.warn}<span>Active on <b>${esc(activeDeviceName || "another device")}</b>${deviceLastSeen ? ` (${deviceLastSeen})` : ""}${isStaleDevice ? ` <span class="note-stale">— stale</span>` : ""}</span></div>` : ""}
+          ${activeOnOtherDevice ? `<div class="card-note note-warn">${CARD_ICON.warn}<span>Active on <b>${esc(activeDeviceName || "another device")}</b>${deviceLastSeen ? ` (${deviceLastSeen})` : ""}${isStaleDevice ? ` <span class="note-stale">— stale</span>` : ""}${claimedNotRunning ? ` <span class="note-stale">— not running it, clearing</span>` : ""}</span></div>` : ""}
           ${isActive && activeDeviceName && !activeOnOtherDevice ? `<div class="card-note note-live">${CARD_ICON.device}<span>Running on <b>${esc(activeDeviceName)}</b>${deviceLastSeen ? ` (${deviceLastSeen})` : ""}</span></div>` : ""}
           ${isRateLimited ? `<div class="card-note note-block">${CARD_ICON.block}<span><b>Rate limited</b> — blocked ~${rateLimitHoursLeft}h. Do not log in from any profile.</span></div>` : ""}
           ${checking ? `<div class="card-note note-checking">${CARD_ICON.device}<span><b>Checking login…</b> signing in to test the credentials.</span></div>` : ""}
@@ -3825,7 +3831,18 @@
       ]);
       cloudProfiles = profiles;
       cloudDevices = {};
-      devices.forEach(d => { cloudDevices[d.id] = { name: d.device_name, lastSeen: d.last_seen }; });
+      // #100 `running` is what the device says it is actually running, as of its
+      // last heartbeat. undefined means it has not said — an extension that has
+      // not heartbeated since sql/09-device-running.sql was run. That must not
+      // read as "running nothing", or every live claim is labelled a leak for
+      // two minutes after an upgrade.
+      devices.forEach(d => {
+        cloudDevices[d.id] = {
+          name: d.device_name,
+          lastSeen: d.last_seen,
+          running: d.running_username === undefined ? undefined : (d.running_username || ""),
+        };
+      });
 
       // Auto-cleanup stale active users (device heartbeat older than 10 min)
       const now = Date.now();

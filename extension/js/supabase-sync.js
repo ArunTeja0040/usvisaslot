@@ -310,14 +310,126 @@ const SupabaseSync = (() => {
   function isReady() { return initialized && operatorId && deviceId; }
   function hasEncryption() { return !!masterKey; }
 
+  // ─── #100 WHAT THIS DEVICE IS ACTUALLY RUNNING ───────────────────
+  //
+  // `last_seen` only ever meant "this extension is loaded". The claim release
+  // keyed on device silence, so a loaded-but-idle device kept stamping, never
+  // looked stale, and sat on its claims forever — 51 of them on production.
+  //
+  // A device runs at most one client, under one of two keys:
+  //
+  //   activeAutomationUser  a booking run        (dashboard.js startUser)
+  //   __abVerifyUser        a login health check (dashboard.js startLoginCheck)
+  //
+  // BOTH are needed. The login check deliberately does not set
+  // activeAutomationUser — every booking path is gated on that key, so setting
+  // it would let a check start hunting — but it does take a claim, because
+  // updateUserStatus maps its "logging_in"/"on_dashboard" states to isActive.
+  // Reading only activeAutomationUser would therefore release a client the
+  // sweep is mid-login on, and another operator could start it at the same
+  // time: two sessions on one portal account, which is what claims prevent.
+  async function runningUsername() {
+    const d = await chrome.storage.local.get(["activeAutomationUser", "__abVerifyUser"]);
+    return d.activeAutomationUser || d.__abVerifyUser || "";
+  }
+
+  // Usernames seen claimed-but-not-running on the PREVIOUS tick. A claim is
+  // released only when it appears here twice running — two heartbeats, so at
+  // least two minutes of steady mismatch.
+  //
+  // This is what makes the release safe without having to prove every ordering
+  // in the claim lifecycle. The windows do exist: stopSweep and the hung-check
+  // path both clear __abVerifyUser before releasing the claim, leaving a claim
+  // with no flag behind it. Every such window is sub-second, and a leak lasts
+  // until someone notices. Two ticks separates them cleanly.
+  let claimGrace = new Set();
+
+  // Whether sql/09-device-running.sql has been run on this project. Until it
+  // has, PostgREST rejects the whole PATCH with a 400 — which would stop
+  // `last_seen` from being written at all, so every dashboard would see this
+  // device as dead and release its clients. That is worse than the bug being
+  // fixed, so the column is treated as optional: one failed write turns it off
+  // for the session and the heartbeat carries on as it did before.
+  let hasRunningColumn = true;
+
+  function isMissingColumn(e) {
+    const m = String((e && e.message) || "");
+    return /running_username/i.test(m) && /(does not exist|could not find|schema cache|42703|PGRST204)/i.test(m);
+  }
+
+  async function releaseStrandedClaims(running) {
+    const rows = await withRetry(() => query(
+      "user_profiles",
+      `select=username&operator_id=eq.${operatorId}&active_device_id=eq.${deviceId}`
+    ), "releaseStrandedClaims");
+
+    const mismatched = (rows || [])
+      .map((r) => r.username)
+      .filter((u) => u && u !== running);
+
+    const due = mismatched.filter((u) => claimGrace.has(u));
+    claimGrace = new Set(mismatched);
+    if (!due.length) return;
+
+    for (const u of due) {
+      console.warn(`[SupabaseSync] #100 Releasing a stranded claim on "${u}" — ` +
+        `this device holds it but is running ${running ? `"${running}"` : "nothing"}.`);
+      await updateProfileStatus(u, "idle", false);
+    }
+  }
+
   async function heartbeat() {
     if (!isReady()) return;
+
+    // null means "could not establish", which is NOT the same as "running
+    // nothing". A failed storage read must never trigger a release.
+    let running = null;
     try {
-      await withRetry(() => update("devices", { id: deviceId }, { last_seen: new Date().toISOString() }), "heartbeat");
+      running = await runningUsername();
     } catch (e) {
-      // A missed heartbeat makes other dashboards treat this device as dead and
-      // release the client — say so loudly rather than as a passing warning.
-      console.error("[SupabaseSync] Heartbeat failed after retries — other dashboards may release this client:", e.message);
+      console.warn("[SupabaseSync] Heartbeat could not read what this device is running " +
+        "— skipping the claim release this tick:", e.message);
+    }
+
+    const stamp = async () => {
+      const data = { last_seen: new Date().toISOString() };
+      if (running !== null && hasRunningColumn) data.running_username = running || null;
+      await withRetry(() => update("devices", { id: deviceId }, data), "heartbeat");
+    };
+
+    try {
+      await stamp();
+    } catch (e) {
+      if (isMissingColumn(e)) {
+        // Run sql/09-device-running.sql to turn this back on. Retry at once
+        // without the column so this tick's last_seen is not lost.
+        hasRunningColumn = false;
+        console.warn("[SupabaseSync] #100 devices.running_username is missing — " +
+          "run sql/09-device-running.sql. Stranded claims will not self-release until then.");
+        try {
+          await stamp();
+        } catch (e2) {
+          console.error("[SupabaseSync] Heartbeat failed after retries — other dashboards may release this client:", e2.message);
+          return;
+        }
+      } else {
+        // A missed heartbeat makes other dashboards treat this device as dead
+        // and release the client — say so loudly, not as a passing warning.
+        console.error("[SupabaseSync] Heartbeat failed after retries — other dashboards may release this client:", e.message);
+        return;
+      }
+    }
+
+    // Without the column the release has no published truth to stand on, and
+    // the dashboard cannot show why a claim went. Leave claims alone.
+    if (!hasRunningColumn) return;
+
+    if (running === null) return;
+    try {
+      await releaseStrandedClaims(running);
+    } catch (e) {
+      // Nothing is lost by failing here; the next tick looks again.
+      console.warn("[SupabaseSync] Stranded-claim release failed:", e.message);
     }
   }
 
