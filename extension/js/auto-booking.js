@@ -185,6 +185,23 @@
   // off part-way through its own retry sequence.
   const GRAB_MAX_MS = 240 * 1000;
 
+  // ─── #87 SUBMIT VERDICT WAIT ─────────────────────────────────────
+  //
+  // The portal's booking reply is its own deterministic JSON verdict. Giving up
+  // on it falls back to watching the page, which is a weaker signal — a submit
+  // that WAS answered gets recorded as "unknown".
+  //
+  // Live log 2026-10-28, CHENNAI VAC, five consecutive attempts: 37.0s, 37.6s,
+  // 37.7s, 37.9s, then 50.5s. The fifth passed the old 45s wait and brushed the
+  // 50s outer timeout, so its answer was thrown away. The old numbers were sized
+  // against an earlier ~34s measurement; the portal has got slower.
+  //
+  // 75s against an observed 50.5s leaves real headroom without waiting forever.
+  // Cycling is stopped during a submit, so a longer wait costs no scan time — it
+  // buys the portal's own answer instead of an inference.
+  const SUBMIT_VERDICT_WAIT_MS = 75000;   // #87 was 45000
+  const SUBMIT_OUTER_TIMEOUT_MS = 80000;  // #87 was 50000 — must exceed the wait
+
   const MAX_PARALLEL_STRIKES = 3;          // #46b after this many timeout rounds in a row, bench parallel
   const PARALLEL_BENCH_MS = 5 * 60 * 1000;  // #46b run pure-sequential this long before re-testing parallel
   let __parallelTimeoutStreak = 0;         // #46b consecutive parallel rounds that fully timed out
@@ -4984,7 +5001,7 @@
           // fired retries while the first submit was still in flight — four
           // bookings in five seconds. That IS the "too many requests" the site
           // then complained about. Wait for the real answer instead.
-          const sub = await portalCmd("submit", { num: portalNum, waitMs: 45000 }, 50000);
+          const sub = await portalCmd("submit", { num: portalNum, waitMs: SUBMIT_VERDICT_WAIT_MS }, SUBMIT_OUTER_TIMEOUT_MS);
           if (!sub.ok) { log(`[fastgrab] portal submit failed (${sub.why}) (attempt ${attempt}) — retrying`); continue; }
           portalVerdict = sub.data && sub.data.verdict ? sub.data : null;
           if (portalVerdict) {
@@ -5102,7 +5119,7 @@
             if (portalNum !== null) {
               // #88 Same wait as the first submit. A short wait here would
               // leave the retry blind and we would be guessing again.
-              const r2 = await portalCmd("submit", { num: portalNum, waitMs: 45000 }, 50000);
+              const r2 = await portalCmd("submit", { num: portalNum, waitMs: SUBMIT_VERDICT_WAIT_MS }, SUBMIT_OUTER_TIMEOUT_MS);
               if (!r2.ok) { log(`[fastgrab] portal re-submit failed (${r2.why}) — stopping retries`); break; }
             } else {
               const btn2 = document.getElementById("submitbtn");

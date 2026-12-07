@@ -1,3 +1,13 @@
+// #89 Orion (and Firefox) are promise-only: they return a Promise and ignore the
+// callback argument, so our ~135 callback-style chrome.* calls never fire. The shim
+// invokes the callback itself. Wrapped: a failed import must not take the whole
+// service worker down with it.
+try {
+  importScripts("js/compat-shim.js");
+} catch (e) {
+  console.warn("[compat-shim] not loaded in service worker:", e);
+}
+
 // Enhanced service worker — adds CAPTCHA solving + auto-submit setting
 // Runs alongside original sw.js logic
 
