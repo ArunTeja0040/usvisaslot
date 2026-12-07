@@ -12,6 +12,63 @@ Format:
 
 ---
 
+## 2026-12-07 — Pushed four built-but-untested fixes to production (#87 #88 #89 #100)
+
+You asked for everything we have built to go to production in one go. **None of
+these four had been tested** — I flagged that and you confirmed, so they went in
+together. Watch them over the next few runs rather than assuming they are fine.
+
+### #87 — the bot was throwing away bookings it had already been told about
+
+When the bot presses Submit, the portal sends back a clear yes-or-no answer. The
+bot waited 45 seconds for it. From a real run on 28 October, five submits in a
+row came back at 37.0s, 37.6s, 37.7s, 37.9s — and then **50.5s**.
+
+That fifth one was past the deadline, so the bot threw the answer away and fell
+back to guessing by looking at the page. The booking was recorded as "unknown"
+when the portal had actually replied.
+
+The 45s figure was set when the portal answered in about 34s. It has got slower.
+**Now 75 seconds.** Nothing is lost by waiting: the bot stops scanning during a
+submit anyway, so the extra time costs no searching — it just buys a real answer
+instead of a guess.
+
+### #88 — a Cloudflare block now says so out loud
+
+Cloudflare blocks already got spotted quickly. The slow part was **you** — a
+Telegram message noticed twenty minutes later is twenty minutes of not scanning.
+
+Now the computer **speaks** when a block appears, and speaks again when it
+clears. It also opens a small separate window to click the checkbox in, so your
+scanning tab never reloads and keeps everything it had. If that window cannot
+open, it falls back to the old reload, so nothing proven was removed.
+
+Voice is on by default. Turn it off with `abVoiceAlerts`.
+
+We do not touch the Cloudflare challenge itself — this only changes where you
+click and how fast you hear about it.
+
+### #89 — the extension was completely dead in Orion browser
+
+Install it in Orion, the dashboard opens, and **not one button works**. No error
+message, nothing in the console. Just silence.
+
+Orion is missing a piece of plumbing Chrome has. Our code asks the browser to do
+something and says "call me back when done". Orion never calls back — it answers
+a different way and ignores the request. About **135 places** in our code wait
+for a call back that never comes.
+
+Rather than rewrite 135 places, a small translator file now sits in front of
+everything and does the calling back itself. Chrome is unaffected. Side benefit:
+this also makes the extension work in Firefox.
+
+**Still broken in Orion:** Google Sheets sync. Orion does not really implement
+the Google sign-in piece. Cloud sync (Supabase) is fine.
+
+### #100 — see the entry below
+
+---
+
 ## 2026-12-07 — Clients that get stuck "running on another device" now free themselves (Issue #100)
 
 This is the cause of the 51 stuck clients we cleared by hand yesterday.
