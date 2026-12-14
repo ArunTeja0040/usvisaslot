@@ -12,6 +12,61 @@ Format:
 
 ---
 
+## 2026-12-14 — Two new booking tactics, both OFF until you switch them on (#101 #102)
+
+These come from the recording you shared — one person's playbook for getting
+slots without burning the account. I turned the two safe, useful ideas into
+toggles in the booking panel. **Both are off by default**, so nothing about how
+the bot works today changes until you tick a box. I did **not** build any of the
+account-hiding / request-forgery parts of that recording.
+
+New box in the panel: a **"Tactics:"** row with two checkboxes.
+
+### #101 — "Pick center date (less contested)"
+
+Right now, when the bot finds bookable dates it grabs the **soonest** one. The
+recording's point: the soonest date is the one *everyone* fights over, so it's
+gone in a couple of seconds. The dates in the **middle** of the list are far less
+contested.
+
+Tick this box and the bot grabs the **middle** date instead of the soonest. If
+there's an even number of dates it picks one of the two middle ones at random
+(so not every machine lands on the exact same date). Leave it unticked and it
+behaves exactly like today — soonest first.
+
+**Trade-off:** center-pick gets you a *less fought-over* date, not the *earliest*
+one. If a client genuinely wants the soonest possible interview, leave this off.
+
+### #102 — "Skip single-slot (ghost) dates"
+
+The recording says a date showing **only one slot** is almost always a "ghost" —
+it won't actually book, and trying it wastes one of your limited attempts and
+pushes you toward the "too many requests" error. We currently try every date,
+one slot or not.
+
+Tick this box and the bot, when it looks up a date's times, **skips any date
+with only one slot** and rests it for about 5 minutes before looking again (in
+case it fills up). It moves straight on to scanning for a real one instead of
+submitting the ghost.
+
+**Two honest limits:**
+- This claim ("1 slot = always a ghost") is *his*, not something we've proven on
+  your account. That's why it's opt-in — turn it on and watch whether it costs
+  you any real bookings.
+- The skip works on the **fast booking path** (the one used almost always). In
+  the rare case the fast path is down and the bot falls back to clicking the page
+  by hand, a single-slot date is not skipped. Covering that too would be a later
+  change.
+
+### What changed for you
+Nothing, unless you tick a box. This build is on branch `feature/date-tactics`
+in the main project folder, so reload whichever unpacked extension loads from
+`Usa Visa slot Booking/extension` in `chrome://extensions`, then refresh the visa
+page. You'll see a new **"Tactics:"** row under **"Scan mode:"** with the two
+checkboxes. The log prints `[tactics] ...` when you flip either one.
+
+---
+
 ## 2026-12-07 — Pushed four built-but-untested fixes to production (#87 #88 #89 #100)
 
 You asked for everything we have built to go to production in one go. **None of

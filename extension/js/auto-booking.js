@@ -27,6 +27,16 @@
   // Per machine (chrome.storage.local), switchable mid-cycle, applies next round.
   let __scanMode = "sequential";   // #63 sequential is the default
 
+  // #101 Which in-range date to grab. "earliest" = today's behaviour (take the
+  // soonest). "center" = take the middle of the available-date list, because the
+  // earliest date is the most contested and is gone in seconds while the centre
+  // is far less fought over. Opt-in; per machine; switchable mid-cycle.
+  let __datePick = "earliest";
+  // #102 Skip a date that lists only one slot — per field intel these are almost
+  // always "ghosts" that will not book and only burn an attempt. Opt-in; off by
+  // default so nothing is ever skipped unless the operator asks.
+  let __skipSingleSlot = false;
+
   // #56 a "round" = one full pass over every selected city. Sequential already
   // worked that way; parallel counted a round per batch of 2. Counting cities
   // covered (rather than watching the rotating cursor return to 0) is what makes
@@ -3293,6 +3303,15 @@
           </label>
           <span id="ab-scan-info" style="font-size:12px;color:#888;margin-left:auto;"></span>
         </div>
+        <div id="ab-tactics-section" style="margin-top:8px;padding:10px 12px;background:#f0f4f8;border:1px solid #d5dfe8;border-radius:6px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+          <strong style="font-size:13px;color:#1a5276;">Tactics:</strong>
+          <label style="cursor:pointer;font-size:13px;display:flex;align-items:center;gap:5px;" title="#101 Grab the middle date instead of the soonest — the soonest is the most fought-over.">
+            <input type="checkbox" id="ab-datepick-center"> Pick center date (less contested)
+          </label>
+          <label style="cursor:pointer;font-size:13px;display:flex;align-items:center;gap:5px;" title="#102 Skip a date that shows only one slot — usually a ghost that won't book.">
+            <input type="checkbox" id="ab-skip-single"> Skip single-slot (ghost) dates
+          </label>
+        </div>
       </div>`;
 
     mainContainer.parentNode.insertBefore(panel, mainContainer);
@@ -3426,6 +3445,33 @@
         }
       });
     });
+
+    // ─── TACTICS (#101 centre date-pick, #102 single-slot skip) ─────────
+    // Both opt-in and per machine, restored on load and re-read live. The
+    // booking paths read __datePick / __skipSingleSlot directly, so a change
+    // applies from the next date the bot picks — no restart needed.
+    const centerPick = document.getElementById("ab-datepick-center");
+    const skipSingle = document.getElementById("ab-skip-single");
+    chrome.storage.local.get(["__abDatePick", "__abSkipSingleSlot"], (d) => {
+      __datePick = d.__abDatePick === "center" ? "center" : "earliest";   // #101 default earliest
+      __skipSingleSlot = d.__abSkipSingleSlot === true;                    // #102 default off
+      if (centerPick) centerPick.checked = __datePick === "center";
+      if (skipSingle) skipSingle.checked = __skipSingleSlot;
+    });
+    if (centerPick) {
+      centerPick.addEventListener("change", () => {
+        __datePick = centerPick.checked ? "center" : "earliest";
+        chrome.storage.local.set({ __abDatePick: __datePick });
+        log(`[tactics] date pick = ${__datePick.toUpperCase()} — applies from next date chosen`);
+      });
+    }
+    if (skipSingle) {
+      skipSingle.addEventListener("change", () => {
+        __skipSingleSlot = skipSingle.checked;
+        chrome.storage.local.set({ __abSkipSingleSlot: __skipSingleSlot });
+        log(`[tactics] skip single-slot ghosts = ${__skipSingleSlot ? "ON" : "OFF"}`);
+      });
+    }
 
     // ─── VPN ROTATION TOGGLE ───────────────────────────────────────────
     const vpnToggle = document.getElementById("ab-vpn-toggle");
@@ -4747,6 +4793,16 @@
   // reappearance starts again from round 1.
   function clearGrabHistory(cityValue, dateStr) { delete __grabTries[grabKey(cityValue, dateStr)]; }
 
+  // #102 Rest a date the moment it is judged a single-slot "ghost", reusing the
+  // same pause the failed-grab path uses. Both scan loops filter isSlotPaused(),
+  // so the ghost is not re-picked for `ms` — which stops a tight loop of re-
+  // fetching its times every round — then it is retried in case it turned real.
+  function pauseGhostDate(cityValue, dateStr, ms) {
+    const k = grabKey(cityValue, dateStr);
+    const t = __grabTries[k] || (__grabTries[k] = { fails: 0, pausedUntil: 0 });
+    t.pausedUntil = Date.now() + ms;
+  }
+
   // Fast-grab with retry loop (#41): re-poke the same city to reload a slow calendar,
   // up to MAX_ATTEMPTS. Exit to normal scanning when no in-range date is left, slot taken,
   // or attempts exhausted (mark dead). Resume cycling on any non-booked exit.
@@ -4821,6 +4877,13 @@
     if (!e.ok) return { ok: false, why: `entries: ${e.why}` };
     const entries = e.data.entries || [];
     if (!entries.length) return { ok: false, why: "no times on that date" };
+
+    // #102 Single-slot date = probable ghost. Opt-in (off by default). Marked
+    // `ghost` so the grab loop rests this date and moves on, rather than falling
+    // through to the DOM path and submitting it anyway.
+    if (__skipSingleSlot && entries.length <= 1) {
+      return { ok: false, ghost: true, why: `ghost: only ${entries.length} slot on ${dateStr} — skipping (#102)` };
+    }
 
     // #58 Never the first — every competing bot takes the first radio, so
     // contention concentrates there. The DATE is still the earliest in range.
@@ -4946,7 +5009,7 @@
           const fresh = (daysData && Array.isArray(daysData.ScheduleDays)) ? daysData.ScheduleDays.map((d) => d.Date) : [];
           const inRange = fresh.filter((d) => isDateBookable(d, startDate, endDate)).sort();   // #94 rules, not just the window
           if (!inRange.length) { resumeScan = true; log(`[fastgrab] no in-range date left at ${cityName} — back to scanning`); break; }
-          targetDate = inRange[0];
+          targetDate = chooseTargetDate(inRange);   // #101
         } else {
           await sleep(150); // #58 was 500 — trimmed; the calendar wait below is event-driven anyway
         }
@@ -4958,6 +5021,15 @@
         let pickedTime = "";
         let portalNum = null;
         const fp = await portalSelect(cityValue, targetDate);
+        // #102 Ghost (single-slot) date: rest it and go back to scanning. Must
+        // come BEFORE the DOM fallback below, or an !ok verdict would just book
+        // the ghost via the DOM path.
+        if (!fp.ok && fp.ghost) {
+          log(`[fastgrab] ${fp.why} — resting it and back to scanning`);
+          pauseGhostDate(cityValue, targetDate, GRAB_PAUSE_MAX_MS);
+          resumeScan = true;
+          break;
+        }
         if (fp.ok) {
           portalNum = fp.num;
           pickedTime = fp.time || "";
@@ -5791,6 +5863,21 @@
     return dateRefusalReason(dateStr, startStr, endStr) === "";
   }
 
+  // #101 Pick which in-range date to grab from an ascending-sorted list.
+  // Default ("earliest") returns the soonest — unchanged. "center" returns the
+  // middle of the list; an even-length list returns, at random, one of the two
+  // central dates so we still don't all land on the same one. Empty list -> "".
+  function chooseTargetDate(sortedDates) {
+    const a = Array.isArray(sortedDates) ? sortedDates.filter(Boolean) : [];
+    if (!a.length) return "";
+    if (__datePick !== "center" || a.length === 1) return a[0];
+    const mid = (a.length - 1) / 2;
+    const idx = Number.isInteger(mid)
+      ? mid
+      : (Math.random() < 0.5 ? Math.floor(mid) : Math.ceil(mid));
+    return a[idx];
+  }
+
   async function selectDateInCalendar(dateObj, timeout = 10000) {
     const year = dateObj.getFullYear();
     const month = dateObj.getMonth();
@@ -6193,7 +6280,7 @@
             // First in-range date wins (user choice: grab first detected)
             if (!grabCity) {
               const inRange = r.dates.filter((d) => isDateBookable(d, startDate, endDate) && !isSlotPaused(pid, d)).sort();   // #94
-              if (inRange.length) { grabCity = { value: pid, name: r.name }; grabDate = inRange[0]; }
+              if (inRange.length) { grabCity = { value: pid, name: r.name }; grabDate = chooseTargetDate(inRange); }   // #101
             }
           } else {
             log(`[parallel] No slots at ${r.name}`);
@@ -6540,7 +6627,7 @@
       //  is "grab FIRST in-range, fastest".)
       const liveInRange = inRange.filter((d) => !isSlotPaused(loc.value, d.Date));
       if (!liveInRange.length) { await sleep(1500); continue; } // all in-range here on cooldown — next location
-      const grabDate = liveInRange[0].Date; // first non-dead in-range, sorted ascending
+      const grabDate = chooseTargetDate(liveInRange.map((d) => d.Date)); // #101 earliest by default, centre when opted in
       log(`[unified] sequential in-range at ${loc.name} → fast-grab ${grabDate}`);
       await fastGrabBooking(loc.value, loc.name, grabDate, true);
       return;
